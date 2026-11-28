@@ -12,9 +12,10 @@ import config.Printers.capt
 import StdNames.nme
 import transform.LiftCoverage
 import util.{SimpleIdentitySet, EqHashMap, SrcPos}
+import printing.Formatting.Shown
 import tpd.*
 import reflect.ClassTag
-import reporting.trace
+import reporting.{trace, StoreReporter}
 import Capabilities.*
 
 /** The separation checker is  a tree traverser that is run after capture checking.
@@ -27,9 +28,36 @@ import Capabilities.*
  *   - If returned hidden sets refer to an enclosing this, the reference must be
  *     from a consume method.
  *   - Consumed entities cannot be used subsequently.
- *   - Entities cannot be consumed in a loop.
+ *   - Entities cannot be consumed in a loop, unless they are created afresh
+ *     in each iteration.
+ *   - A local mutable variable whose value was consumed cannot be used until it
+ *     is assigned a new value, also in later iterations of an enclosing loop.
  */
 object SepCheck:
+
+  /** Consumed local mutable variables, with the position and role in which each was consumed */
+  type ConsumedVars = Map[Symbol, (SrcPos, TypeRole)]
+
+  /** The flow-sensitive state of local mutable variables at a point in the code.
+   *  @param consumed  the variables whose current value has been consumed
+   *  @param aliases   vals that hold the current value of a variable, mapped to
+   *                   the variable: synthetic vals such as the temporaries of
+   *                   lifted named arguments, and pattern binders
+   *  The empty state is the state of code that is not reached, such as the code
+   *  after a return.
+   */
+  case class VarState(consumed: ConsumedVars, aliases: Map[Symbol, Symbol]):
+
+    /** The state at a point reached from either `this` or `that` */
+    def join(that: VarState): VarState =
+      VarState(consumed ++ that.consumed, aliases ++ that.aliases)
+
+    /** The state after `v` is assigned a new value */
+    def assign(v: Symbol): VarState =
+      VarState(consumed - v, aliases.filter((_, aliased) => aliased != v))
+
+  object VarState:
+    val empty = VarState(Map.empty, Map.empty)
 
   /** Enumerates kinds of captures encountered so far */
   enum Captures derives CanEqual:
@@ -344,10 +372,35 @@ class SepCheck(checker: CheckCaptures.CheckerAPI) extends tpd.TreeTraverser:
   private var consumed: MutConsumedSet = MutConsumedSet()
 
   /** Infos about Labeled expressions enclosing the current traversal point.
-   *  For each labeled expression, it's label name, and a list buffer containing
-   *  all consumed sets of return expressions referring to that label.
+   *  For each labeled expression, its label name, a list buffer containing
+   *  all consumed sets of return expressions referring to that label, and a list
+   *  buffer containing the states of `varState` at these return expressions.
    */
-  private var openLabeled: List[(Name, mutable.ListBuffer[ConsumedSet])] = Nil
+  private var openLabeled: List[(Name, mutable.ListBuffer[ConsumedSet], mutable.ListBuffer[VarState])] = Nil
+
+  /** The state of local mutable variables at the current traversal point. Unlike
+   *  `consumed`, it is flow-sensitive: assigning to a variable makes it available
+   *  again.
+   */
+  private var varState: VarState = VarState.empty
+
+  /** The variables consumed so far in the innermost enclosing `try` block or
+   *  method, including those that were assigned again afterwards.
+   */
+  private var everConsumedVars: ConsumedVars = Map.empty
+
+  /** The mirror capabilities of local mutable variables, mapped back to the variables */
+  private val mirroredVars = util.EqHashMap[Symbol, Symbol]()
+
+  /** Are we in an exploratory pass, which only computes the state in which a
+   *  loop's iterations start? Its errors are discarded.
+   */
+  private var exploring = false
+
+  /** For each loop and state before it, the state in which its iterations start
+   *  and the state after it, as computed by exploratory passes.
+   */
+  private val loopStates = mutable.HashMap[(Tree, VarState), (VarState, VarState)]()
 
   /** The deep capture set of an argument or prefix widened to the formal parameter, if
    *  the latter contains an `any`.
@@ -359,6 +412,45 @@ class SepCheck(checker: CheckCaptures.CheckerAPI) extends tpd.TreeTraverser:
   private def spanCaptures(tree: Tree)(using Context): Refs = tree.nuType.widen match
     case _: MethodOrPoly if tree.symbol.is(Method) => tree.symbol.useSet.elems
     case _ => tree.nuType.spanCaptureSet.elems
+
+  /** The capability of local mutable variable `v`, which every read and write of
+   *  `v` uses. It is the mirror created during capture checking, or null if
+   *  `v` is not tracked. (`isLocalMutable` cannot be used here since language
+   *  imports are not in scope during separation checking.)
+   */
+  private def varCapability(v: Symbol)(using Context): TermRef | Null =
+    ccState.varMirrors.lookup(v) match
+      case null => null
+      case mirror: Symbol => mirror.termRef
+
+  /** The tracked local mutable variable whose value is `tree`, or NoSymbol.
+   *  Passing this value to a consume parameter consumes the variable.
+   */
+  private def consumableVar(tree: Tree)(using Context): Symbol = tree match
+    case tree: Ident if tree.symbol.isMutableVar && varCapability(tree.symbol) != null =>
+      tree.symbol
+    case tree: Ident =>
+      varState.aliases.getOrElse(tree.symbol, NoSymbol)
+    case Typed(expr, _) => consumableVar(expr)
+    case TypeApply(Select(qual, _), _) if isPatmatCast(tree) => consumableVar(qual)
+    case _ => NoSymbol
+
+  /** Record that the value of variable `v`, passed as `arg`, is consumed at `pos`
+   *  in `role`. Nothing is recorded if the value has no exclusive capabilities.
+   *  The value cannot be consumed by code that may run later or more than once,
+   *  such as the body of a closure, a local method, or a lazy val.
+   */
+  private def consumeVar(v: Symbol, arg: Tree, pos: SrcPos, role: TypeRole)(using Context): Unit =
+    val consumesExclusive = spanCaptures(arg).directFootprint.exists: ref =>
+      !ref.stripReadOnly.isKnownClassifiedAs(defn.Caps_SharedCapability)
+    if consumesExclusive then
+      val isDeferred = ctx.owner.ownersIterator.takeWhile(_ != v.owner).exists: owner =>
+        owner.is(Method) || owner.isClass || owner.is(Lazy)
+      if isDeferred then
+        report.error(em"Separation failure: non-local $v cannot be ${role.howConsumed}", pos)
+      else
+        varState = varState.copy(consumed = varState.consumed.updated(v, (pos, role)))
+        everConsumedVars = everConsumedVars.updated(v, (pos, role))
 
    /** The deep capture set of the type of `tree` */
   private def deepCaptures(tree: Tree)(using Context): Refs =
@@ -468,17 +560,79 @@ class SepCheck(checker: CheckCaptures.CheckerAPI) extends tpd.TreeTraverser:
             |No clashing definitions were found. This might point to an internal error.""",
         tree.srcPos)
 
+  /** If `ref` is the capability of a local mutable variable, that variable */
+  private def mirroredVar(ref: Capability)(using Context): Symbol = ref.stripReadOnly match
+    case ref: TermRef if ref.symbol.info.typeSymbol == defn.Caps_Var =>
+      if !mirroredVars.contains(ref.symbol) then
+        for (v, mirror) <- ccState.varMirrors.iterator do mirroredVars(mirror) = v
+      mirroredVars.lookup(ref.symbol) match
+        case null => NoSymbol
+        case v: Symbol => v
+    case _ => NoSymbol
+
+  /** A description of `ref` for error messages. Other capabilities are kept as they
+   *  are, so that the message can explain the roots they mention.
+   */
+  private def refShown(ref: Capability)(using Context): Shown = mirroredVar(ref) match
+    case NoSymbol => ref
+    case mvar => i"variable ${mvar.name}"
+
   /** Report a failure where a previously consumed capability is used again,
    *  @param ref     the capability that is used after being consumed
    *  @param loc     the position where the capability was consumed
    *  @param pos     the position where the capability was used again
    */
-  def consumeError(ref: Capability, loc: (SrcPos, TypeRole), pos: SrcPos)(using Context): Unit =
+  def consumeError(ref: Capability, loc: (SrcPos, TypeRole), pos: SrcPos, reassignable: Boolean = false)(using Context): Unit =
     val (locPos, role) = loc
+    val addendum =
+      if reassignable then "\nIt can be used again after it is assigned a new value." else ""
+    // A use before the consumption is reached from an earlier iteration of a loop
+    val inEarlierIteration =
+      if locPos.span.exists && pos.span.exists && locPos.span.start >= pos.span.start
+      then " in an earlier iteration"
+      else ""
     report.error(
-      em"""Separation failure: Illegal access to $ref, which was ${role.howConsumed}
-          |on line ${locPos.line + 1} and therefore is no longer available.""",
+      em"""Separation failure: Illegal access to ${refShown(ref)}, which was ${role.howConsumed}
+          |on line ${locPos.line + 1}$inEarlierIteration and therefore is no longer available.$addendum""",
       pos)
+
+  /** The symbols defined in `tree`, including the binders of patterns */
+  private def definedIn(tree: Tree)(using Context): Set[Symbol] =
+    tree.deepFold(Set.empty[Symbol]): (syms, t) =>
+      t match
+        case t: (ValOrDefDef | Bind) => syms + t.symbol
+        case _ => syms
+
+  /** Can `ref` be consumed in every iteration of a loop that defines `locals`?
+   *  This is the case if everything `ref` can reach, following both capture sets
+   *  and hidden sets, is created in the loop body. Each iteration then consumes
+   *  a fresh capability of its own, as the iterations of an equivalent
+   *  tail-recursive method would. A reference that reaches a capability created
+   *  outside the loop would consume that capability once per iteration.
+   */
+  private def isIterationLocal(ref: Capability, locals: Set[Symbol], escaping: Refs)(using Context): Boolean =
+    def isLocal(sym: Symbol) = locals.exists(sym.isContainedIn)
+    val seen = util.EqHashSet[Capability]()
+    def hasLocalRoot(elem: Capability) = elem.pathRoot match
+      case root: TermRef => isLocal(mirroredVar(root).orElse(root.symbol))
+      case _ => false
+    def escapes(elem: Capability) =
+      escaping.exists(esc => esc.covers(elem) || elem.covers(esc))
+    def recur(elem: Capability): Boolean =
+      if !seen.add(elem) || elem.isKnownClassifiedAs(defn.Caps_SharedCapability) then true
+      else !escapes(elem) && elem.stripRestricted.stripExcluded.stripReadOnly.match
+        case core: LocalCap =>
+          // A local root of a path such as `x.s` stands for `x.s`, so it is local
+          // only if `x` is. Its owner is the owner of `x`.
+          val ownerIsLocal = core.prefix match
+            case pre: Capability => recur(pre)
+            case _ => isLocal(core.ccOwner)
+          ownerIsLocal && core.hiddenSet.elems.forall(recur)
+        case core if core.isTerminalCapability =>
+          false
+        case core =>
+          hasLocalRoot(core) && core.captureSetOfInfo.elems.forall(recur)
+    recur(ref)
 
   /** Report a failure where a capability is consumed in a loop.
    *  @param ref     the capability
@@ -487,7 +641,7 @@ class SepCheck(checker: CheckCaptures.CheckerAPI) extends tpd.TreeTraverser:
   def consumeInLoopError(ref: Capability, loc: (SrcPos, TypeRole))(using Context): Unit =
     val (pos, role) = loc
     report.error(
-      em"""Separation failure: $ref appears in a loop, therefore it cannot
+      em"""Separation failure: ${refShown(ref)} appears in a loop, therefore it cannot
           |be ${role.howConsumed}.""",
       pos)
 
@@ -667,6 +821,12 @@ class SepCheck(checker: CheckCaptures.CheckerAPI) extends tpd.TreeTraverser:
         if loc != null then
           // println(i"consumed so far ${consumed.refs.toList} with peaks ${consumed.directPeaks.toList}, used = $used, exposed = ${ref.directPeaks }")
           consumeError(ref, loc, tree.srcPos)
+
+      if varState.consumed.nonEmpty then
+        val footprint = used.directFootprint
+        varState.consumed.find((v, _) => footprint.exists(_.core eq varCapability(v))) match
+          case Some((v, loc)) => consumeError(varCapability(v).nn, loc, tree.srcPos, reassignable = true)
+          case None =>
   end checkUse
 
   /** If `tp` denotes some version of a singleton capability `x.type` the set `{x}`
@@ -901,10 +1061,13 @@ class SepCheck(checker: CheckCaptures.CheckerAPI) extends tpd.TreeTraverser:
           def descr = i"${role.description} $tpe hides"
           checkConsumedRefs(toCheck, tpe, role, descr, pos)
           checkNoTParamBounds(refsStar, descr, pos)
-      case TypeRole.Argument(arg, _) =>
+      case TypeRole.Argument(arg, meth) =>
         if tpe.hasAnnotation(defn.ConsumeAnnot) then
           val capts = spanCaptures(arg).directFootprint.nonPeaks
           checkConsumedRefs(capts, tpe, role, i"argument to consume parameter with type ${arg.nuType} refers to", pos)
+          val v = consumableVar(arg)
+          // `freeze` returns its argument, so the variable keeps a frozen value
+          if v.exists && meth != defn.Caps_freeze then consumeVar(v, arg, pos, role)
       case _ =>
 
     if !tpe.hasAnnotation(defn.UntrackedCapturesAnnot) then
@@ -1070,75 +1233,240 @@ class SepCheck(checker: CheckCaptures.CheckerAPI) extends tpd.TreeTraverser:
       // a position with source code to show. On the other hand, skipping all synthetic members
       // might cause soundness issues.
 
+  /** Run `op` for code that runs later than where it is defined: the body of a
+   *  method or class, or the right-hand side of a lazy val. Assignments in it do
+   *  not make variables of the enclosing code available again.
+   */
+  private def inVarScope(op: => Unit): Unit =
+    val savedState = varState
+    val savedEver = everConsumedVars
+    everConsumedVars = Map.empty
+    try op
+    finally
+      varState = savedState
+      everConsumedVars = savedEver
+
+  /** The capabilities of values that `loop` may store in a variable or field
+   *  defined outside it. Such values are not local to an iteration.
+   */
+  private def escapingRefs(loop: Tree, locals: Set[Symbol])(using Context): Refs =
+    loop.deepFold(emptyRefs): (refs, t) =>
+      t match
+        case Assign(lhs, rhs) if !locals.contains(lhs.symbol) =>
+          refs ++ spanCaptures(rhs).directFootprint
+        case _ => refs
+
   /** Traverse `tree` and perform separation checks everywhere */
   def traverse(tree: Tree)(using Context): Unit =
     if !isAssumedSeparate(tree) then trace(i"checking separate $tree"):
-      checkUse(tree)
-      tree match
-        case tree @ Select(qual, _) if tree.symbol.is(Method) && tree.symbol.isConsume =>
-          traverseChildren(tree)
-          checkConsumedRefs(
-              spanCaptures(qual).directFootprint.nonPeaks, qual.nuType,
-              TypeRole.Qualifier(qual, tree.symbol),
-              i"call prefix of consume ${tree.symbol} refers to", qual.srcPos)
-        case tree: GenericApply =>
-          traverseChildren(tree)
-          tree.tpe match
-            case _: MethodOrPoly =>
-            case _ => traverseApply(tree)
-        case tree: Assign =>
-          traverseChildren(tree)
-          checkAssign(tree)
-        case _: Block | _: Template =>
-          traverseSection(tree)
-        case tree: ValDef =>
-          traverseChildren(tree)
-          if !tree.name.is(WildcardParamName) then
-            checkValOrDefDef(tree)
-        case tree: DefDef =>
-          if skippable(tree.symbol) then
-            capt.println(i"skipping sep check of ${tree.symbol}")
-          else
-            inSection:
-              consumed.segment:
+      traverseNode(tree)
+      // The code after an expression of type Nothing is not reached
+      if tree.isTerm && !tree.isDef && tree.tpe.widen.isNothingType then
+        varState = VarState.empty
+
+  private def traverseNode(tree: Tree)(using Context): Unit =
+    checkUse(tree)
+    tree match
+      case tree @ Select(qual, _) if tree.symbol.is(Method) && tree.symbol.isConsume =>
+        traverseChildren(tree)
+        val role = TypeRole.Qualifier(qual, tree.symbol)
+        checkConsumedRefs(
+            spanCaptures(qual).directFootprint.nonPeaks, qual.nuType, role,
+            i"call prefix of consume ${tree.symbol} refers to", qual.srcPos)
+        val v = consumableVar(qual)
+        if v.exists then consumeVar(v, qual, qual.srcPos, role)
+      case Apply(Select(lhs, _), rhs :: Nil)
+      if tree.symbol == defn.Boolean_&& || tree.symbol == defn.Boolean_|| =>
+        // The right operand may not be evaluated
+        traverse(lhs)
+        val stateBefore = varState
+        traverse(rhs)
+        varState = stateBefore.join(varState)
+      case tree: GenericApply =>
+        traverseChildren(tree)
+        tree.tpe match
+          case _: MethodOrPoly =>
+          case _ => traverseApply(tree)
+      case tree @ Assign(lhs, rhs) =>
+        lhs match
+          case lhs: Ident if lhs.symbol.isMutableVar =>
+            // The right-hand side is evaluated before the variable is written,
+            // so it is checked while a consumed variable is still unavailable.
+            // After the write, the variable holds a new value and is available
+            // again, and aliases of its old value no longer refer to it.
+            traverse(rhs)
+            varState = varState.assign(lhs.symbol)
+            traverse(lhs)
+          case Select(qual, _) =>
+            // A field's prefix is evaluated before the right-hand side
+            traverse(qual)
+            traverse(rhs)
+            checkUse(lhs)
+          case _ =>
+            traverseChildren(tree)
+        checkAssign(tree)
+      case _: Block | _: Template =>
+        traverseSection(tree)
+      case tree: ValDef =>
+        if tree.symbol.is(Lazy) then
+          // The right-hand side runs later, so assignments in it do not make
+          // variables available again here.
+          inVarScope(traverseChildren(tree))
+        else traverseChildren(tree)
+        if tree.symbol.isOneOf(Synthetic | Case) && !tree.symbol.is(Mutable) then
+          val v = consumableVar(tree.rhs)
+          if v.exists then
+            varState = varState.copy(aliases = varState.aliases.updated(tree.symbol, v))
+        if !tree.name.is(WildcardParamName) then
+          checkValOrDefDef(tree)
+      case tree: DefDef =>
+        if skippable(tree.symbol) then
+          capt.println(i"skipping sep check of ${tree.symbol}")
+        else
+          inSection:
+            consumed.segment:
+              inVarScope:
                 for params <- tree.paramss; case param: ValDef <- params do
                   pushDef(param, emptyRefs)
                 traverseChildren(tree)
-          checkValOrDefDef(tree)
-        case If(cond, thenp, elsep) =>
-          traverse(cond)
-          val thenConsumed = consumed.segment(traverse(thenp))
-          val elseConsumed = consumed.segment(traverse(elsep))
-          consumed ++= thenConsumed
-          consumed ++= elseConsumed
-        case tree @ Labeled(bind, expr) =>
-          val consumedBuf = mutable.ListBuffer[ConsumedSet]()
-          openLabeled = (bind.name, consumedBuf) :: openLabeled
-          traverse(expr)
-          for cs <- consumedBuf do consumed ++= cs
-          openLabeled = openLabeled.tail
-        case Return(expr, from) =>
-          val retConsumed = consumed.segment(traverse(expr))
-          from match
-            case Ident(name) =>
-              for (lbl, consumedBuf) <- openLabeled do
-                if lbl == name then
-                  consumedBuf += retConsumed
-            case _ =>
-        case Match(sel, cases) =>
-          // Matches without returns might still be kept after pattern matching to
-          // encode table switches.
-          traverse(sel)
-          val caseConsumed = for cas <- cases yield consumed.segment(traverse(cas))
-          caseConsumed.foreach(consumed ++= _)
-        case tree: TypeDef if tree.symbol.isClass =>
-          consumed.segment:
+        checkValOrDefDef(tree)
+      case If(cond, thenp, elsep) =>
+        traverse(cond)
+        val stateBefore = varState
+        val thenConsumed = consumed.segment(traverse(thenp))
+        val thenState = varState
+        varState = stateBefore
+        val elseConsumed = consumed.segment(traverse(elsep))
+        consumed ++= thenConsumed
+        consumed ++= elseConsumed
+        varState = thenState.join(varState)
+      case tree @ Labeled(bind, expr) =>
+        val consumedBuf = mutable.ListBuffer[ConsumedSet]()
+        val statesBuf = mutable.ListBuffer[VarState]()
+        openLabeled = (bind.name, consumedBuf, statesBuf) :: openLabeled
+        traverse(expr)
+        for cs <- consumedBuf do consumed ++= cs
+        for st <- statesBuf do varState = varState.join(st)
+        openLabeled = openLabeled.tail
+      case Return(expr, from) =>
+        val retConsumed = consumed.segment(traverse(expr))
+        from match
+          case Ident(name) =>
+            for (lbl, consumedBuf, statesBuf) <- openLabeled do
+              if lbl == name then
+                consumedBuf += retConsumed
+                statesBuf += varState
+          case _ =>
+        varState = VarState.empty // the code after a return is not reached
+      case Match(sel, cases) =>
+        // Matches without returns might still be kept after pattern matching to
+        // encode table switches.
+        traverse(sel)
+        val stateBefore = varState
+        var stateAfter = VarState.empty
+        val caseConsumed =
+          for cas <- cases yield
+            varState = stateBefore
+            val cs = consumed.segment(traverse(cas))
+            stateAfter = stateAfter.join(varState)
+            cs
+        caseConsumed.foreach(consumed ++= _)
+        varState = if cases.isEmpty then stateBefore else stateAfter
+      case Try(block, cases, finalizer) =>
+        // A handler or the finalizer can be entered from any point in the block,
+        // so they see every variable consumed in it, even if it was assigned
+        // again later in the block.
+        val stateBefore = varState
+        val savedEver = everConsumedVars
+        everConsumedVars = Map.empty
+        traverse(block)
+        val handlerState =
+          stateBefore.join(varState).join(VarState(everConsumedVars, Map.empty))
+        var stateAfter = varState
+        for cas <- cases do
+          varState = handlerState
+          traverse(cas)
+          stateAfter = stateAfter.join(varState)
+        if finalizer.isEmpty then varState = stateAfter
+        else
+          // The finalizer is checked in every state it can be entered in. The
+          // code after the try is reached only if the block or a handler
+          // completed, so it sees the finalizer's effect on that state.
+          val finalizerStart =
+            handlerState.join(stateAfter).join(VarState(everConsumedVars, Map.empty))
+          val blockEver = everConsumedVars
+          everConsumedVars = Map.empty
+          varState = finalizerStart
+          traverse(finalizer)
+          val assigned = finalizerStart.consumed.keySet -- varState.consumed.keySet
+          val consumedInFinalizer = varState.consumed.filter((v, _) => everConsumedVars.contains(v))
+          varState = VarState(
+            stateAfter.consumed -- assigned ++ consumedInFinalizer,
+            stateAfter.aliases ++ varState.aliases)
+          everConsumedVars = blockEver ++ everConsumedVars
+        everConsumedVars = savedEver ++ everConsumedVars
+      case tree: TypeDef if tree.symbol.isClass =>
+        consumed.segment:
+          inVarScope:
             traverseChildren(tree)
-        case tree: WhileDo =>
-          val loopConsumed = consumed.segment(traverseChildren(tree))
+      case tree @ WhileDo(cond, body) =>
+        lazy val locals = definedIn(tree)
+        lazy val escaping = escapingRefs(tree, locals)
+
+        /** Check one iteration that starts in state `start`. Returns the states
+         *  after the condition and at the end of the iteration.
+         */
+        def checkIteration(start: VarState)(using Context): (VarState, VarState) =
+          varState = start
+          var stateAfterCond = start
+          val loopConsumed = consumed.segment:
+            traverse(cond)
+            stateAfterCond = varState
+            traverse(body)
           if loopConsumed.size != 0 then
-            val (ref, loc) = loopConsumed.toMap.head
-            consumeInLoopError(ref, loc)
-        case _ =>
-          traverseChildren(tree)
+            loopConsumed.toMap.find((ref, _) => !isIterationLocal(ref, locals, escaping)) match
+              case Some((ref, loc)) => consumeInLoopError(ref, loc)
+              case None =>
+          (stateAfterCond, varState)
+
+        /** The state in which iterations start if the loop is entered in state
+         *  `before`, and the state after the loop. Each iteration starts in the
+         *  state the previous one ends in, so the variables an iteration leaves
+         *  consumed are added until it ends in no new ones. This is computed by
+         *  exploratory passes whose errors are discarded, and cached, so that
+         *  nested loops are explored once for each state they are entered in.
+         */
+        def iterationStart(before: VarState)(using Context): (VarState, VarState) =
+          loopStates.getOrElseUpdate((tree, before), {
+            val savedExploring = exploring
+            val savedEver = everConsumedVars
+            val savedLabeled = openLabeled.map((_, cs, sts) => (cs.length, sts.length))
+            exploring = true
+            try
+              val exploreCtx = ctx.fresh.setReporter(StoreReporter(null))
+              // Variables the iteration leaves consumed that it did not start with
+              def added(start: VarState, end: VarState) =
+                end.consumed.filter((v, _) => !start.consumed.contains(v) && !locals.contains(v))
+              var start = before
+              var result = checkIteration(start)(using exploreCtx)
+              while added(start, result._2).nonEmpty do
+                start = start.join(VarState(added(start, result._2), Map.empty))
+                result = checkIteration(start)(using exploreCtx)
+              (start, result._1)
+            finally
+              exploring = savedExploring
+              everConsumedVars = savedEver
+              for ((_, cs, sts), (csLen, stsLen)) <- openLabeled.zip(savedLabeled) do
+                cs.dropRightInPlace(cs.length - csLen)
+                sts.dropRightInPlace(sts.length - stsLen)
+          })
+
+        val (start, exploredAfterCond) = iterationStart(varState)
+        val stateAfterCond = if exploring then exploredAfterCond else checkIteration(start)._1
+        // The loop is left right after its condition is evaluated
+        varState = VarState(
+          stateAfterCond.consumed -- locals,
+          stateAfterCond.aliases.filter((alias, v) => !locals.contains(alias) && !locals.contains(v)))
+      case _ =>
+        traverseChildren(tree)
 end SepCheck

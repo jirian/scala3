@@ -1,0 +1,168 @@
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:20:9 ----------------------------------------------------
+20 |    send(h) // error
+   |         ^
+   |         Separation failure: (h : Slice^) appears in a loop, therefore it cannot
+   |         be passed as a consume parameter to method send.
+   |
+   |         where:    ^ refers to a root capability classified as Unscoped in the type of value h
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:27:23 ---------------------------------------------------
+27 |    val (h, r) = split(o, 4) // error
+   |                       ^
+   |                       Separation failure: (o : Slice^) appears in a loop, therefore it cannot
+   |                       be passed as a consume parameter to method split.
+   |
+   |                       where:    ^ refers to a root capability classified as Unscoped in the type of value o
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:38:9 ----------------------------------------------------
+38 |    send(o) // error
+   |         ^
+   |         Separation failure: (o : Slice^) appears in a loop, therefore it cannot
+   |         be passed as a consume parameter to method send.
+   |
+   |         where:    ^ refers to a root capability classified as Unscoped in the type of value o
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:46:23 ---------------------------------------------------
+46 |    val (h, r) = split(rest, 4) // error
+   |                       ^^^^
+   |    Separation failure: Illegal access to variable rest, which was passed as a consume parameter to method split
+   |    on line 46 in an earlier iteration and therefore is no longer available.
+   |    It can be used again after it is assigned a new value.
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:54:23 ---------------------------------------------------
+54 |    val (h, r) = split(rest, 4) // error
+   |                       ^^^^
+   |    Separation failure: Illegal access to variable rest, which was passed as a consume parameter to method split
+   |    on line 54 in an earlier iteration and therefore is no longer available.
+   |    It can be used again after it is assigned a new value.
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:63:9 ----------------------------------------------------
+63 |    send(rest) // error
+   |         ^^^^
+   |     Separation failure: Illegal access to variable rest, which was passed as a consume parameter to method send
+   |     on line 63 in an earlier iteration and therefore is no longer available.
+   |     It can be used again after it is assigned a new value.
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:75:2 ----------------------------------------------------
+75 |  rest.fill(0) // error
+   |  ^^^^
+   |  Separation failure: Illegal access to variable rest, which was passed as a consume parameter to method send
+   |  on line 73 and therefore is no longer available.
+   |  It can be used again after it is assigned a new value.
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:81:23 ---------------------------------------------------
+81 |  val (h2, r2) = split(rest, 4) // error
+   |                       ^^^^
+   |    Separation failure: Illegal access to variable rest, which was passed as a consume parameter to method split
+   |    on line 80 and therefore is no longer available.
+   |    It can be used again after it is assigned a new value.
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:87:2 ----------------------------------------------------
+87 |  rest.fill(0) // error
+   |  ^^^^
+   |  Separation failure: Illegal access to variable rest, which was passed as a consume parameter to method send
+   |  on line 86 and therefore is no longer available.
+   |  It can be used again after it is assigned a new value.
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:92:2 ----------------------------------------------------
+92 |  rest.fill(0) // error
+   |  ^^^^
+   |  Separation failure: Illegal access to variable rest, which was passed as a consume parameter to method split
+   |  on line 91 and therefore is no longer available.
+   |  It can be used again after it is assigned a new value.
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:97:12 ---------------------------------------------------
+97 |  rest = id(rest) // error
+   |            ^^^^
+   |     Separation failure: Illegal access to variable rest, which was passed as a consume parameter to method send
+   |     on line 96 and therefore is no longer available.
+   |     It can be used again after it is assigned a new value.
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:103:2 ---------------------------------------------------
+103 |  rest.fill(0) // error
+    |  ^^^^
+    |  Separation failure: Illegal access to variable rest, which was passed as a consume parameter to method send
+    |  on line 101 and therefore is no longer available.
+    |  It can be used again after it is assigned a new value.
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:113:2 ---------------------------------------------------
+113 |  rest.fill(0) // error
+    |  ^^^^
+    |  Separation failure: Illegal access to variable rest, which was passed as a consume parameter to method send
+    |  on line 109 and therefore is no longer available.
+    |  It can be used again after it is assigned a new value.
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:121:10 --------------------------------------------------
+121 |  finally rest.fill(0) // error
+    |          ^^^^
+    |   Separation failure: Illegal access to variable rest, which was passed as a consume parameter to method send
+    |   on line 118 and therefore is no longer available.
+    |   It can be used again after it is assigned a new value.
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:129:2 ---------------------------------------------------
+129 |  rest.fill(0) // error
+    |  ^^^^
+    |  Separation failure: Illegal access to variable rest, which was passed as a consume parameter to method send
+    |  on line 126 and therefore is no longer available.
+    |  It can be used again after it is assigned a new value.
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:135:2 ---------------------------------------------------
+135 |  n = 0 // error
+    |  ^
+    |  Separation failure: Illegal access to variable n, which was passed as a consume parameter to method run
+    |  on line 134 and therefore is no longer available.
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:143:11 --------------------------------------------------
+143 |    send(x.s) // error
+    |         ^^^
+    |         Separation failure: (x.s : Slice^) appears in a loop, therefore it cannot
+    |         be passed as a consume parameter to method send.
+    |
+    |         where:    ^ refers to a root capability classified as Unscoped in the type of value s
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:151:2 ---------------------------------------------------
+151 |  rest.fill(0) // error
+    |  ^^^^
+    |  Separation failure: Illegal access to variable rest, which was passed as a consume parameter to method send
+    |  on line 149 and therefore is no longer available.
+    |  It can be used again after it is assigned a new value.
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:157:9 ---------------------------------------------------
+157 |    send(rest) // error
+    |         ^^^^
+    |   Separation failure: Illegal access to variable rest, which was passed as a consume parameter to method send
+    |   on line 157 in an earlier iteration and therefore is no longer available.
+    |   It can be used again after it is assigned a new value.
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:164:27 --------------------------------------------------
+164 |  lazy val l: Int = { send(rest); 1 } // error
+    |                           ^^^^
+    |            Separation failure: non-local variable rest cannot be passed as a consume parameter to method send
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:170:21 --------------------------------------------------
+170 |  val f = () => send(rest) // error
+    |                     ^^^^
+    |            Separation failure: non-local variable rest cannot be passed as a consume parameter to method send
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:178:2 ---------------------------------------------------
+178 |  it.size // error
+    |  ^^
+    |  Separation failure: Illegal access to variable it, which was passed as a consume parameter to method take
+    |  on line 177 and therefore is no longer available.
+    |  It can be used again after it is assigned a new value.
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:185:26 --------------------------------------------------
+185 |  { send(rest); c }.n = { rest.fill(0); 1 } // error
+    |                          ^^^^
+    |   Separation failure: Illegal access to variable rest, which was passed as a consume parameter to method send
+    |   on line 185 and therefore is no longer available.
+    |   It can be used again after it is assigned a new value.
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:192:7 ---------------------------------------------------
+192 |  send(rest) // error
+    |       ^^^^
+    |   Separation failure: Illegal access to variable rest, which was passed as a consume parameter to method send
+    |   on line 191 and therefore is no longer available.
+    |   It can be used again after it is assigned a new value.
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:198:7 ---------------------------------------------------
+198 |  send(rest) // error
+    |       ^^^^
+    |   Separation failure: Illegal access to variable rest, which was passed as a consume parameter to method send
+    |   on line 197 and therefore is no longer available.
+    |   It can be used again after it is assigned a new value.
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:208:9 ---------------------------------------------------
+208 |    send(s) // error
+    |         ^
+    |         Separation failure: (s : Slice^) appears in a loop, therefore it cannot
+    |         be passed as a consume parameter to method send.
+    |
+    |         where:    ^ refers to a root capability classified as Unscoped in the type of value s
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:218:2 ---------------------------------------------------
+218 |  rest.fill(0) // error
+    |  ^^^^
+    |  Separation failure: Illegal access to variable rest, which was passed as a consume parameter to method send
+    |  on line 217 and therefore is no longer available.
+    |  It can be used again after it is assigned a new value.
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:226:2 ---------------------------------------------------
+226 |  rest.fill(0) // error
+    |  ^^^^
+    |  Separation failure: Illegal access to variable rest, which was passed as a consume parameter to method send
+    |  on line 225 and therefore is no longer available.
+    |  It can be used again after it is assigned a new value.
