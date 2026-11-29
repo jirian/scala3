@@ -1,0 +1,140 @@
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:20:9 ----------------------------------------------------
+20 |    send(h) // error
+   |         ^
+   |         Separation failure: (h : Slice^) appears in a loop, therefore it cannot
+   |         be passed as a consume parameter to method send.
+   |
+   |         where:    ^ refers to a root capability classified as Unscoped in the type of value h
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:27:23 ---------------------------------------------------
+27 |    val (h, r) = split(o, 4) // error
+   |                       ^
+   |                       Separation failure: (o : Slice^) appears in a loop, therefore it cannot
+   |                       be passed as a consume parameter to method split.
+   |
+   |                       where:    ^ refers to a root capability classified as Unscoped in the type of value o
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:38:9 ----------------------------------------------------
+38 |    send(o) // error
+   |         ^
+   |         Separation failure: (o : Slice^) appears in a loop, therefore it cannot
+   |         be passed as a consume parameter to method send.
+   |
+   |         where:    ^ refers to a root capability classified as Unscoped in the type of value o
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:47:11 ---------------------------------------------------
+47 |    send(x.s) // error
+   |         ^^^
+   |         Separation failure: (x.s : Slice^) appears in a loop, therefore it cannot
+   |         be passed as a consume parameter to method send.
+   |
+   |         where:    ^ refers to a root capability classified as Unscoped in the type of value s
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:58:9 ----------------------------------------------------
+58 |    send(s) // error
+   |         ^
+   |         Separation failure: (s : Slice^) appears in a loop, therefore it cannot
+   |         be passed as a consume parameter to method send.
+   |
+   |         where:    ^ refers to a root capability classified as Unscoped in the type of value s
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:74:9 ----------------------------------------------------
+74 |    send(s) // error
+   |         ^
+   |         Separation failure: (s : Slice^) appears in a loop, therefore it cannot
+   |         be passed as a consume parameter to method send.
+   |
+   |         where:    ^ refers to a root capability classified as Unscoped in the type of value s
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:84:9 ----------------------------------------------------
+84 |    send(s) // error
+   |         ^
+   |         Separation failure: (s : Slice^) appears in a loop, therefore it cannot
+   |         be passed as a consume parameter to method send.
+   |
+   |         where:    ^ refers to a root capability classified as Unscoped in the type of value s
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:96:9 ----------------------------------------------------
+96 |    send(s) // error
+   |         ^
+   |         Separation failure: (s : Slice^) appears in a loop, therefore it cannot
+   |         be passed as a consume parameter to method send.
+   |
+   |         where:    ^ refers to a root capability classified as Unscoped in the type of value s
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:109:9 ---------------------------------------------------
+109 |    send(s) // error
+    |         ^
+    |         Separation failure: (s : Slice^) appears in a loop, therefore it cannot
+    |         be passed as a consume parameter to method send.
+    |
+    |         where:    ^ refers to a root capability classified as Unscoped in the type of value s
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:121:9 ---------------------------------------------------
+121 |    send(s) // error
+    |         ^
+    |         Separation failure: (s : Slice^) appears in a loop, therefore it cannot
+    |         be passed as a consume parameter to method send.
+    |
+    |         where:    ^ refers to a root capability classified as Unscoped in the type of value s
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:136:9 ---------------------------------------------------
+136 |    send(s) // error
+    |         ^
+    |         Separation failure: (s : Slice^) appears in a loop, therefore it cannot
+    |         be passed as a consume parameter to method send.
+    |
+    |         where:    ^ refers to a root capability classified as Unscoped in the type of value s
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:146:9 ---------------------------------------------------
+146 |    send(s) // error
+    |         ^
+    |         Separation failure: (s : Slice^) appears in a loop, therefore it cannot
+    |         be passed as a consume parameter to method send.
+    |
+    |         where:    ^ refers to a root capability classified as Unscoped in the type of value s
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:155:9 ---------------------------------------------------
+155 |    send(s) // error
+    |         ^
+    |         Separation failure: (s : Slice^) appears in a loop, therefore it cannot
+    |         be passed as a consume parameter to method send.
+    |
+    |         where:    ^ refers to a root capability classified as Unscoped in the type of value s
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:165:9 ---------------------------------------------------
+165 |    send(s) // error
+    |         ^
+    |         Separation failure: (s : Slice^) appears in a loop, therefore it cannot
+    |         be passed as a consume parameter to method send.
+    |
+    |         where:    ^ refers to a root capability classified as Unscoped in the type of value s
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:177:9 ---------------------------------------------------
+177 |    send(s) // error
+    |         ^
+    |         Separation failure: (s : Slice^) appears in a loop, therefore it cannot
+    |         be passed as a consume parameter to method send.
+    |
+    |         where:    ^ refers to a root capability classified as Unscoped in the type of value s
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:189:9 ---------------------------------------------------
+189 |    send(s) // error
+    |         ^
+    |         Separation failure: (s : Slice^) appears in a loop, therefore it cannot
+    |         be passed as a consume parameter to method send.
+    |
+    |         where:    ^ refers to a root capability classified as Unscoped in the type of value s
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:198:9 ---------------------------------------------------
+198 |    send(s) // error
+    |         ^
+    |         Separation failure: (s : Slice^) appears in a loop, therefore it cannot
+    |         be passed as a consume parameter to method send.
+    |
+    |         where:    ^ refers to a root capability classified as Unscoped in the type of value s
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:211:9 ---------------------------------------------------
+211 |    send(s) // error
+    |         ^
+    |         Separation failure: (s : Slice^) appears in a loop, therefore it cannot
+    |         be passed as a consume parameter to method send.
+    |
+    |         where:    ^ refers to a root capability classified as Unscoped in the type of value s
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:223:9 ---------------------------------------------------
+223 |    send(s) // error
+    |         ^
+    |         Separation failure: (s : Slice^) appears in a loop, therefore it cannot
+    |         be passed as a consume parameter to method send.
+    |
+    |         where:    ^ refers to a root capability classified as Unscoped in the type of value s
+-- Error: tests/neg-custom-args/captures/consume-in-loop.scala:233:9 ---------------------------------------------------
+233 |    send(s) // error
+    |         ^
+    |         Separation failure: (s : Slice^) appears in a loop, therefore it cannot
+    |         be passed as a consume parameter to method send.
+    |
+    |         where:    ^ refers to a root capability classified as Unscoped in the type of value s

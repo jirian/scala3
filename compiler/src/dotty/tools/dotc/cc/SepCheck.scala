@@ -28,7 +28,8 @@ import Capabilities.*
  *   - If returned hidden sets refer to an enclosing this, the reference must be
  *     from a consume method.
  *   - Consumed entities cannot be used subsequently.
- *   - Entities cannot be consumed in a loop.
+ *   - Entities cannot be consumed in a loop, unless they are created afresh
+ *     in each iteration and not stored where a later iteration can reach them.
  *   - A local mutable variable whose value was consumed cannot be used until it
  *     is assigned a new value, also in later iterations of an enclosing loop.
  */
@@ -747,16 +748,31 @@ class SepCheck(checker: CheckCaptures.CheckerAPI) extends tpd.TreeTraverser:
         case t: (ValOrDefDef | Bind) => syms + t.symbol
         case _ => syms
 
+  /** The root of the path of `ref` if it is a term, or NoSymbol. The root of a
+   *  local mutable variable's capability is the variable.
+   */
+  private def rootSymbol(ref: Capability)(using Context): Symbol = ref.pathRoot match
+    case root: TermRef => mirroredVar(root).orElse(root.symbol)
+    case _ => NoSymbol
+
   /** Is `ref` created afresh in each iteration of a loop that defines `locals`?
    *  This is the case if everything `ref` can reach, following both capture sets
    *  and hidden sets, is defined in the loop body.
    */
   private def isIterationLocal(ref: Capability, locals: Set[Symbol])(using Context): Boolean =
+    iterationRoots(ref, locals) != null
+
+  /** If `ref` is created afresh in each iteration of a loop that defines
+   *  `locals`, the roots of the paths it can reach, otherwise null.
+   */
+  private def iterationRoots(ref: Capability, locals: Set[Symbol])(using Context): Set[Symbol] | Null =
     def isLocal(sym: Symbol) = locals.exists(sym.isContainedIn)
     val seen = util.EqHashSet[Capability]()
-    def hasLocalRoot(elem: Capability) = elem.pathRoot match
-      case root: TermRef => isLocal(mirroredVar(root).orElse(root.symbol))
-      case _ => false
+    val roots = mutable.Set[Symbol]()
+    def hasLocalRoot(elem: Capability) =
+      val root = rootSymbol(elem)
+      roots += root
+      root.exists && isLocal(root)
     def recur(elem: Capability): Boolean =
       if !seen.add(elem) || elem.isKnownClassifiedAs(defn.Caps_SharedCapability) then true
       else elem.stripRestricted.stripExcluded.stripReadOnly match
@@ -771,7 +787,7 @@ class SepCheck(checker: CheckCaptures.CheckerAPI) extends tpd.TreeTraverser:
           false
         case core =>
           hasLocalRoot(core) && core.captureSetOfInfo.elems.forall(recur)
-    recur(ref)
+    if recur(ref) then roots.toSet else null
 
   /** Report a failure where a capability is consumed in a loop.
    *  @param ref     the capability
@@ -1425,6 +1441,89 @@ class SepCheck(checker: CheckCaptures.CheckerAPI) extends tpd.TreeTraverser:
         case t: Ident if t.symbol.isMutableVar => vars + t.symbol
         case _ => vars
 
+  /** The ways in which a loop may store values where a later iteration can
+   *  reach them. Values are represented by the symbols defined in the loop
+   *  that refer to them.
+   *  @param roots  values that may be stored outside the loop: the variable or
+   *                field each is assigned to, or NoSymbol if it is passed to a call
+   *                that may store it outside, and the symbols that refer to it
+   *  @param edges  values stored in other values: the symbols that refer to the
+   *                containers, and the symbols that refer to the stored values
+   */
+  private class LoopStores(roots: List[(Symbol, Set[Symbol])], edges: List[(Set[Symbol], Set[Symbol])]):
+
+    /** The symbols whose values may be stored outside the loop, other than by an
+     *  assignment to `except`. What is stored in a stored value is stored too.
+     */
+    def stored(except: Symbol)(using Context): Set[Symbol] =
+      val storedIn = mutable.HashMap[Symbol, mutable.ListBuffer[Set[Symbol]]]()
+      for (containers, values) <- edges; container <- containers do
+        storedIn.getOrElseUpdate(container, mutable.ListBuffer()) += values
+      val result = mutable.Set[Symbol]()
+      val todo = mutable.Stack[Symbol]()
+      def add(syms: Set[Symbol]) =
+        for sym <- syms do
+          if result.add(sym) then todo.push(sym)
+      for (target, syms) <- roots do
+        if !(target.exists && target == except) then add(syms)
+      while todo.nonEmpty do
+        for values <- storedIn.getOrElse(todo.pop(), Nil) do add(values)
+      result.toSet
+
+  /** The ways in which `loop`, which defines `locals`, may store values. This is
+   *  approximated syntactically, since the type of a call does not say whether it
+   *  keeps what it is passed: a value whose symbol occurs in the receiver or an
+   *  argument, in any argument list, of a call may be stored in any other receiver or argument with a
+   *  writable capability, and in anything that the called local method or
+   *  function uses. Values passed to consume parameters are not counted as
+   *  stored, since they cannot be used again. A definition stores the values its
+   *  right-hand side refers to.
+   */
+  private def loopStores(loop: Tree, locals: Set[Symbol])(using Context): LoopStores =
+    def isShared(ref: Capability) = ref.stripReadOnly.isKnownClassifiedAs(defn.Caps_SharedCapability)
+    def writableFootprint(tree: Tree) =
+      val refs = spanCaptures(tree)
+      (refs ++ refs.transHiddenSet).directFootprint.filter(ref => !isShared(ref) && (ref.stripReadOnly eq ref))
+    def localsIn(tree: Tree): Set[Symbol] =
+      tree.deepFold(Set.empty[Symbol]): (syms, t) =>
+        t match
+          case t: Ident if locals.contains(t.symbol) => syms + t.symbol
+          case _ => syms
+    val roots = mutable.ListBuffer[(Symbol, Set[Symbol])]()
+    val edges = mutable.ListBuffer[(Set[Symbol], Set[Symbol])]()
+    loop.foreachSubTree:
+      case Assign(lhs, rhs) =>
+        if locals.contains(lhs.symbol) then edges += ((Set(lhs.symbol), localsIn(rhs)))
+        else roots += ((lhs.symbol, localsIn(rhs)))
+      case tree: ValOrDefDef if !tree.rhs.isEmpty =>
+        edges += ((Set(tree.symbol), localsIn(tree.rhs)))
+      case call: Apply if !call.tpe.isInstanceOf[MethodOrPoly] =>
+        // The arguments of all argument lists of a complete call, each with
+        // whether it may be stored, which it may not if it is consumed
+        def arguments(tree: Tree): List[(Tree, Boolean)] = tree match
+          case Apply(fn, args) =>
+            val formals = fn.tpe.widen match
+              case mt: MethodType => mt.paramInfos
+              case _ => Nil
+            arguments(fn) ++ args.zipWithIndex.map: (arg, i) =>
+              (arg, !formals.lift(i).exists(_.hasAnnotation(defn.ConsumeAnnot)))
+          case TypeApply(fn, _) => arguments(fn)
+          case _ => Nil
+        val callee = methPart(call) match
+          case fn @ Select(qual, _) if qual.isTerm => (qual, !fn.symbol.isConsume) :: Nil
+          case fn: Ident => (fn, false) :: Nil // a local method stores in what it uses
+          case _ => Nil
+        val parts = (callee ++ arguments(call)).map: (tree, mayBeStored) =>
+          (localsIn(tree), mayBeStored, writableFootprint(tree))
+        for
+          ((values, mayBeStored, _), i) <- parts.zipWithIndex if mayBeStored && values.nonEmpty
+          ((_, _, writable), j) <- parts.zipWithIndex if j != i && !writable.isEmpty
+        do
+          if writable.exists(!isIterationLocal(_, locals)) then roots += ((NoSymbol, values))
+          else edges += ((writable.toList.map(rootSymbol).toSet, values))
+      case _ =>
+    LoopStores(roots.toList, edges.toList)
+
   /** Traverse `tree` and perform separation checks everywhere */
   def traverse(tree: Tree)(using Context): Unit =
     if !isAssumedSeparate(tree) then trace(i"checking separate $tree"):
@@ -1616,18 +1715,32 @@ class SepCheck(checker: CheckCaptures.CheckerAPI) extends tpd.TreeTraverser:
   private def traverseWhile(tree: WhileDo)(using Context): Unit =
     val WhileDo(cond, body) = tree
     lazy val locals = definedIn(tree)
+    lazy val stores = loopStores(tree, locals)
 
     def isInLoop(origin: Tree) = origin.span.exists && tree.span.contains(origin.span)
 
-    /** Can `ref`, consumed with `origin`, be consumed in a loop? Only capabilities
-     *  that are consumed as what a variable holds can be. Since the variable
-     *  must be assigned before it can be consumed again, such a capability is
-     *  consumed at most once if it was stored before the loop. A capability
-     *  stored in the loop must be created afresh in each iteration.
+    /** The symbols whose values the loop may store outside of it, except in
+     *  variable `v`
+     */
+    val storedExcept = mutable.HashMap[Symbol, Set[Symbol]]()
+    def storedBesides(v: Symbol) = storedExcept.getOrElseUpdate(v, stores.stored(v))
+
+    /** Is `ref` created afresh in each iteration, and not stored where a later
+     *  iteration can reach it, other than in variable `v`?
+     */
+    def isFresh(ref: Capability, v: Symbol) = iterationRoots(ref, locals) match
+      case null => false
+      case roots => !roots.exists(storedBesides(v).contains)
+
+    /** Can `ref`, consumed with `origin`, be consumed in every iteration? This is
+     *  the case if it is created afresh in each iteration, or if it is consumed
+     *  as what a variable holds and it was stored there before the loop. In the
+     *  latter case, it is consumed at most once, since the variable must be
+     *  assigned before it can be consumed again.
      */
     def isConsumableInLoop(ref: Capability, origin: ContentOrigin | Null) = origin match
-      case (stored, _) => !isInLoop(stored) || isIterationLocal(ref, locals)
-      case null => false
+      case (stored, v) => !isInLoop(stored) || isFresh(ref, v)
+      case null => isFresh(ref, NoSymbol)
 
     /** Was a capability consumed with `origin` stored in a variable before the loop? */
     def isStoredBefore(origin: ContentOrigin | Null) = origin match
@@ -1643,8 +1756,8 @@ class SepCheck(checker: CheckCaptures.CheckerAPI) extends tpd.TreeTraverser:
       // Of the capabilities that earlier iterations stored in variables, only
       // those created outside the loop are relevant here. The others are
       // created again by this iteration.
-      varState = start.copy(contents = start.contents.transform: (_, cs) =>
-        cs.filter((ref, origin) => !isInLoop(origin) || !isIterationLocal(ref, locals)))
+      varState = start.copy(contents = start.contents.transform: (v, cs) =>
+        cs.filter((ref, origin) => !isInLoop(origin) || !isFresh(ref, v)))
       var stateAfterCond = varState
       val loopConsumed = consumed.segment:
         for (v, loc) <- fromEarlier; (ref, origin) <- varState.contents.getOrElse(v, Map.empty) do
